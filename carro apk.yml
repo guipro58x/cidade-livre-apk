@@ -1,0 +1,132 @@
+name: Gerar APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Montar o projeto Android
+        run: |
+          set -e
+          JOGO=$(ls Cidade_Livre*.html | sort -V | tail -1)
+          echo "Usando $JOGO"
+          mkdir -p android/app/src/main/assets android/app/src/main/java/com/cidadelivre/jogo
+          cp "$JOGO" android/app/src/main/assets/index.html
+
+          # baixa as bibliotecas para dentro do APK (o jogo abre sem internet)
+          for url in https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js; do
+            nome=${url##*/}
+            curl -fsSL "$url" -o "android/app/src/main/assets/$nome"
+            sed -i "s#$url#$nome#" android/app/src/main/assets/index.html
+          done
+
+          cat > android/settings.gradle <<'FIM'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          FIM
+
+          cat > android/build.gradle <<'FIM'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          FIM
+
+          cat > android/app/build.gradle <<'FIM'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.cidadelivre.jogo'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.cidadelivre.jogo'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          FIM
+
+          cat > android/app/src/main/AndroidManifest.xml <<'FIM'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="Cidade Livre" android:hardwareAccelerated="true">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          FIM
+
+          cat > android/app/src/main/java/com/cidadelivre/jogo/MainActivity.java <<'FIM'
+          package com.cidadelivre.jogo;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle estado) {
+                  super.onCreate(estado);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  web = new WebView(this);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean foco) {
+                  super.onWindowFocusChanged(foco);
+                  if (foco) getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+              }
+
+              @Override protected void onPause() { super.onPause(); web.onPause(); }
+              @Override protected void onResume() { super.onResume(); web.onResume(); }
+
+              // botão Voltar: abre o menu do jogo; no menu, sai do app
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("pausado ? 'sair' : (menu(true), 'menu')", r -> {
+                      if (!"\"menu\"".equals(r)) finish();
+                  });
+              }
+          }
+          FIM
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+
+      - name: Compilar
+        run: gradle -p android assembleDebug
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CidadeLivre-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
